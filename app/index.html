@@ -234,7 +234,7 @@ function seed() {
       { id: g1, title: '段考前完成數學習作 ×5', due: addDays(25), kind: 'count', target: 5, created: dayKey() },
       { id: g2, title: '音樂比賽：每天練琴 60 分', due: addDays(30), kind: 'daily', target: 60, created: dayKey() }
     ],
-    logs: [], pending: [], appeals: []
+    logs: [], pending: [], appeals: [], ideas: []
   };
 }
 const GRADES = [[1, '小一'], [2, '小二'], [3, '小三'], [4, '小四'], [5, '小五'], [6, '小六'], [7, '國一'], [8, '國二'], [9, '國三']];
@@ -242,7 +242,7 @@ const gradeName = g => (GRADES.find(x => x[0] === +g) || [0, ''])[1];
 // 舊資料相容：新欄位用預設值補上，絕不覆蓋已有資料
 function upgradeKid(p) {
   const d = seed(); p.settings = Object.assign(d.settings, p.settings); p.state = Object.assign(d.state, p.state);
-  ['tasks', 'goals', 'logs', 'pending', 'appeals'].forEach(k => { if (!Array.isArray(p[k])) p[k] = k === 'tasks' || k === 'goals' ? d[k] : []; });
+  ['tasks', 'goals', 'logs', 'pending', 'appeals', 'ideas'].forEach(k => { if (!Array.isArray(p[k])) p[k] = k === 'tasks' || k === 'goals' ? d[k] : []; });
   if (!p.id) p.id = uid();
   return p;
 }
@@ -267,7 +267,7 @@ save(); // 補好的欄位（例如孩子 id）馬上存起來，行事曆匯出
 const S = () => db.settings, ST = () => db.state;
 const kidLabel = k => k.settings.kidName || `孩子 ${fam.kids.indexOf(k) + 1}`;
 function withKid(k, fn) { const prev = db; db = k; try { return fn(); } finally { db = prev; } }
-const allPending = () => fam.kids.reduce((a, k) => a + k.pending.length + k.appeals.filter(x => !x.status).length, 0); // 待核准＋還沒回覆的申訴
+const allPending = () => fam.kids.reduce((a, k) => a + k.pending.length + k.appeals.filter(x => !x.status).length + k.ideas.filter(x => !x.status).length, 0); // 待核准＋還沒回覆的申訴＋任務提議
 const unitMs = () => S().fast ? 1000 : 60000; // 測試模式：1 分鐘 = 1 秒
 function log(kind, o = {}) { db.logs.unshift(Object.assign({ id: uid(), ts: Date.now(), day: dayKey(), kind }, o)); }
 
@@ -590,6 +590,8 @@ function renderHome() {
       <div class="row between"><h2>今日任務</h2><span class="muted">週${WEEK[new Date().getDay()]}・${dayKey()}</span></div>
       ${db.tasks.map(taskRow).join('') || '<div class="muted">還沒有任務，請家長新增</div>'}
       <div class="muted" style="margin-top:6px">🤖 自動驗證　👀 家長核准　🤝 誠信回報・同一任務第 3 次起能量減半</div>
+      ${ideaNewsHTML()}
+      <div style="margin-top:10px"><button class="btn small ghost" id="idea">💡 提議新任務</button></div>
       ${trustLow() ? `<div class="muted" style="margin-top:6px">🤝 誠信值恢復中（${trustNow()} / ${TRUST_LOW}）：自己回報的任務這幾天先請爸媽看一下，每核准一次 +5，回到 ${TRUST_LOW} 就能自己按完成囉</div>` : ''}
     </div>
   </div>`;
@@ -599,6 +601,8 @@ function renderHome() {
   if (Date.now() - lumiYay < 2500) lumiSettle(bp);
   $('#altReward').onclick = altReward;
   $('#wardrobe').onclick = openWardrobe;
+  $('#idea').onclick = writeIdea;
+  const isn = $('#ideaSeen'); if (isn) isn.onclick = () => { db.ideas.forEach(x => { if (x.status) x.seen = true; }); save(); render(); };
   if (tk) $('#tkOpen').onclick = openTicket;
   const tw = $('#toWeek'); if (tw) tw.onclick = () => { tab = 'log'; weekOff = 0; render(); };
 }
@@ -1330,6 +1334,72 @@ function renderLog() {
 
 /* ========== 誠信抽查 ========== */
 // 從最近 3 天的自主回報裡「隨機」抽 3 筆（用紀錄編號排序，重新整理也不會換來換去）
+/* ========== 💡 孩子提議任務（PLAN 第 7 節：孩子新增的任務需家長確認能量值） ========== */
+const IDEA_MAX_OPEN = 3; // 同時最多 3 個等爸媽看的提議，避免一直送
+const IDEA_TYPES = [['life', '🧺 生活習慣'], ['homework', '📝 作業（拍照給爸媽看）'], ['focus', '⏱️ 專注計時'], ['practice', '🎵 樂器練習']];
+const ideasOpen = () => db.ideas.filter(x => !x.status).length;
+function ideaNewsHTML() { // 家長回覆了、孩子還沒看過的提議
+  const news = db.ideas.filter(x => x.status && !x.seen);
+  if (!news.length) return '';
+  return `<div class="task" style="margin-top:10px;flex-wrap:wrap;border:2px dashed var(--accent2)"><div class="t" style="min-width:180px"><b>💡 爸媽看過你的提議了</b>
+    ${news.map(x => `<span class="muted">${x.status === 'ok' ? `✅ 「${esc(x.title)}」加進任務了${x.energy ? `（+${x.energy} 星露）` : ''}` : `💬 「${esc(x.title)}」這次先不加`}${x.reply ? `：${esc(x.reply)}` : ''}</span>`).join('')}</div>
+    <button class="btn small" id="ideaSeen">知道了</button></div>`;
+}
+function writeIdea() {
+  const recent = db.ideas.slice(0, 5), open = ideasOpen();
+  const st = x => !x.status ? '<span class="pill">⏳ 等爸媽看</span>' : x.status === 'ok' ? '<span class="pill" style="color:var(--mint)">✅ 已加入</span>' : '<span class="pill">💬 先不加</span>';
+  modal(`<h2>💡 提議新任務</h2>
+    <p class="muted">想養成什麼好習慣？寫下來給爸媽看，爸媽會決定給多少星露，再把它加進你的任務。${open >= IDEA_MAX_OPEN ? '' : `同時最多 ${IDEA_MAX_OPEN} 個在等爸媽看。`}</p>
+    ${open >= IDEA_MAX_OPEN ? `<p><b>已經有 ${open} 個提議在等爸媽看了</b>，等他們回覆後再提新的吧 🌱</p>` : `
+    <label class="f">想做什麼？</label><input id="itt" maxlength="20" placeholder="例：幫忙晾衣服、背 10 個英文單字">
+    <label class="f">圖示</label><div class="row wrapflex">${TASK_ICONS.map((i, n) => `<button class="btn small ${n ? 'ghost' : ''}" data-iic="${i}" style="font-size:1.3em">${i}</button>`).join('')}</div>
+    <label class="f">怎麼確認做到了？</label><select id="ity">${IDEA_TYPES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select>
+    <label class="f">為什麼想做？（可不填）</label><textarea id="inote" rows="2" maxlength="100" placeholder="例：想幫媽媽分擔家事"></textarea>
+    <div class="row" style="margin-top:12px"><button class="btn" id="ok">送給爸媽</button><button class="btn ghost" id="no">再想想</button></div>`}
+    ${recent.length ? `<label class="f">最近的提議</label>${recent.map(x => `<div class="log" style="flex-wrap:wrap"><span class="when">${fmtTime(x.ts)}</span><span style="flex:1;min-width:150px">${x.icon} ${esc(x.title)} ${st(x)}${x.reply ? `<br><span class="muted">爸媽說：${esc(x.reply)}</span>` : ''}</span></div>`).join('')}` : ''}`, o => {
+    if (open >= IDEA_MAX_OPEN) return;
+    let icon = TASK_ICONS[0];
+    o.querySelectorAll('[data-iic]').forEach(b => b.onclick = () => { icon = b.dataset.iic; o.querySelectorAll('[data-iic]').forEach(x => x.classList.toggle('ghost', x !== b)); });
+    o.querySelector('#no').onclick = () => o.remove();
+    o.querySelector('#ok').onclick = () => {
+      const title = o.querySelector('#itt').value.trim();
+      if (title.length < 2) return toast('寫一下想做什麼，爸媽才看得懂喔');
+      if (ideasOpen() >= IDEA_MAX_OPEN) { o.remove(); return toast('已經有好幾個提議在等爸媽看了'); }
+      db.ideas.unshift({ id: uid(), ts: Date.now(), day: dayKey(), title, icon, type: o.querySelector('#ity').value, note: o.querySelector('#inote').value.trim(), status: '', reply: '' });
+      log('note', { title: `💡 提議新任務：「${title}」`, energy: 0 }); save(); o.remove(); sfx('sent'); toast('已送給爸媽，等他們決定星露 💡'); render();
+    };
+  });
+}
+function ideaParentHTML() {
+  const list = fam.kids.flatMap(k => k.ideas.filter(x => !x.status).map(x => ({ x, k })));
+  if (!list.length) return '';
+  const tn = v => (IDEA_TYPES.find(t => t[0] === v) || ['', ''])[1];
+  return `<div class="card"><h2>💡 孩子提議的任務（${list.length}）</h2>
+    <p class="muted">孩子想自己加的任務。按「設定並加入」決定星露和驗證方式，就會出現在那個孩子的今日任務。</p>
+    ${list.map(({ x, k }) => `<div class="task" style="flex-wrap:wrap"><div class="ic">${x.icon}</div><div class="t" style="min-width:180px"><b>${fam.kids.length > 1 ? `<span class="pill">${esc(kidLabel(k))}</span> ` : ''}${esc(x.title)}</b>
+      <span class="muted">${fmtTime(x.ts)}・${tn(x.type)}${x.note ? '・「' + esc(x.note) + '」' : ''}</span>
+      <input data-irp="${x.id}" maxlength="80" placeholder="先不加的話，跟孩子說一句（可不填）" style="margin-top:6px"></div>
+      <button class="btn small mint" data-iok="${x.id}">設定並加入</button><button class="btn small ghost" data-ino="${x.id}">先不加</button></div>`).join('')}
+  </div>`;
+}
+const ideaKid = id => fam.kids.find(k => k.ideas.some(x => x.id === id));
+function acceptIdea(id) {
+  const k = ideaKid(id); if (!k) return;
+  const x = k.ideas.find(i => i.id === id); if (x.status) return;
+  taskForm(x, t => { // 在 withKid 裡呼叫，db 就是提議的孩子
+    x.status = 'ok'; x.taskId = t.id; x.energy = t.energy; x.answered = Date.now();
+    log('note', { title: `💡 家長把你提議的「${t.title}」加進任務了（+${t.energy} 星露）`, energy: 0 });
+  }, k);
+}
+function declineIdea(id, reply) {
+  const k = ideaKid(id); if (!k) return;
+  withKid(k, () => {
+    const x = db.ideas.find(i => i.id === id); if (x.status) return;
+    x.status = 'no'; x.reply = reply; x.answered = Date.now();
+    log('note', { title: `💡 提議「${x.title}」這次先不加${reply ? `：${reply}` : ''}`, energy: 0 }); save();
+  });
+  toast('已回覆孩子'); render();
+}
 const spotHash = id => [...String(id)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 99991, 7);
 const spotPicks = k => k.logs.filter(l => l.kind === 'earn' && l.source === 'self' && !l.chk && Date.now() - l.ts < 3 * 864e5)
   .sort((a, b) => spotHash(a.id) - spotHash(b.id)).slice(0, 3);
@@ -1392,6 +1462,8 @@ function renderParent() {
     ${apps.length ? '<p class="muted">接受後如果要補星露，請用下面「其他設定」的手動加分，會另外留紀錄。</p>' : ''}
   </div>
 
+  ${ideaParentHTML()}
+
   <div class="card"><h2>✏️ 日誌加註更正（${esc(kidLabel(db))}）</h2>
     <p class="muted">紀錄不能修改或刪除。發現記錯了，可以在那筆紀錄下面加一段說明，孩子在「紀錄」頁看得到。</p>
     ${db.logs.slice(0, 15).map(l => `<div class="task"><div class="t"><b style="font-weight:600">${esc(l.title || '')}${l.energy ? ` ${l.energy > 0 ? '+' : ''}${l.energy}` : ''}</b><span class="muted">${fmtTime(l.ts)}${l.notes && l.notes.length ? `・已加註 ${l.notes.length} 次` : ''}</span></div>
@@ -1453,6 +1525,8 @@ function renderParent() {
   V.querySelectorAll('[data-aok],[data-ano]').forEach(b => b.onclick = () => { const id = b.dataset.aok || b.dataset.ano, r = V.querySelector(`[data-arp="${id}"]`);
     answerAppeal(id, !!b.dataset.aok, r ? r.value.trim() : ''); });
   V.querySelectorAll('[data-note]').forEach(b => b.onclick = () => annotateLog(b.dataset.note));
+  V.querySelectorAll('[data-iok]').forEach(b => b.onclick = () => acceptIdea(b.dataset.iok));
+  V.querySelectorAll('[data-ino]').forEach(b => b.onclick = () => { const r = V.querySelector(`[data-irp="${b.dataset.ino}"]`); declineIdea(b.dataset.ino, r ? r.value.trim() : ''); });
   V.querySelectorAll('[data-spok],[data-spno]').forEach(b => b.onclick = () => spotCheck(b.dataset.spkid, b.dataset.spok || b.dataset.spno, !!b.dataset.spok));
   const all = $('#appAll'); if (all) all.onclick = () => { pend.forEach(({ p }) => approve(p.id, true, true)); burst(); toast(`已全部核准 ✨`); render(); };
   $('#addKid').onclick = () => kidForm(null);
@@ -1464,7 +1538,7 @@ function renderParent() {
     log('note', { title: `規則修改：${k} → ${set[k]}`, energy: 0 }); save(); toast('已更新規則');
   });
   V.querySelectorAll('[data-theme]').forEach(b => b.onclick = () => { set.theme = b.dataset.theme; save(); render(); });
-  $('#addTask').onclick = taskForm; $('#addGoal').onclick = goalForm;
+  $('#addTask').onclick = () => taskForm(); $('#addGoal').onclick = goalForm;
   $('#setpin').onclick = () => newPin('新的家長密碼（4 位數字）', v => { fam.pin = v; save(); toast('家長密碼已更新 🔑'); });
   $('#fast').onclick = () => { set.fast = !set.fast; save(); render(); };
   $('#adjok').onclick = () => { const n = parseInt($('#adj').value, 10); if (!n) return; const r = $('#adjr').value.trim() || '家長調整';
@@ -1476,7 +1550,7 @@ function renderParent() {
   // 重新開始：任務、能量、規則回到預設，但紀錄不刪（產品承諾）
   $('#reset').onclick = () => { if (confirm(`確定讓 ${kidLabel(db)} 重新開始？能量、瓶子、任務和規則會回到預設，魔法日誌會保留。`)) {
     const old = db, fresh = newKid(old.settings.kidName, old.settings.grade);
-    fresh.id = old.id; fresh.settings.kidPin = old.settings.kidPin; fresh.logs = old.logs; fresh.appeals = old.appeals; fresh.state.badges = old.state.badges; fresh.state.look = old.state.look; fresh.state.trust = old.state.trust;
+    fresh.id = old.id; fresh.settings.kidPin = old.settings.kidPin; fresh.logs = old.logs; fresh.appeals = old.appeals; fresh.ideas = old.ideas; fresh.state.badges = old.state.badges; fresh.state.look = old.state.look; fresh.state.trust = old.state.trust;
     fam.kids[fam.kids.indexOf(old)] = fresh; db = fresh; log('note', { title: '家長按了「重新開始」（之前的紀錄都保留）', energy: 0 }); save(); parentUnlocked = false; tab = 'home'; render(); } };
   $('#snd').onclick = () => { set.sound = !set.sound; save(); if (set.sound) sfx('tap'); render(); };
   $('#lock').onclick = () => { parentUnlocked = false; tab = 'home'; render(); };
@@ -1639,28 +1713,36 @@ function kidForm(k) {
     };
   });
 }
-function taskForm() {
-  const icons = ['📚', '📖', '✏️', '🎹', '🎻', '🎸', '🥁', '🏃', '🎒', '🪥', '🧹', '🍽️', '🌱', '🧮', '🔤', '💤'];
-  modal(`<h2>＋ 新增任務</h2>
-    <label class="f">名稱</label><input id="tt" placeholder="例：國文作業">
-    <label class="f">圖示</label><div class="row wrapflex" id="ics">${icons.map((i, n) => `<button class="btn small ${n ? 'ghost' : ''}" data-ic="${i}" style="font-size:1.3em">${i}</button>`).join('')}</div>
+const TASK_ICONS = ['📚', '📖', '✏️', '🎹', '🎻', '🎸', '🥁', '🏃', '🎒', '🪥', '🧹', '🍽️', '🌱', '🧮', '🔤', '💤'];
+// pre：孩子提議的內容（名稱、圖示、類型）先帶入；onAdd：新增成功後呼叫；kid：要加給哪個孩子（預設目前的孩子）
+function taskForm(pre, onAdd, kid = db) {
+  pre = pre && pre.title ? pre : null;
+  const icons = pre && !TASK_ICONS.includes(pre.icon) ? [pre.icon].concat(TASK_ICONS) : TASK_ICONS;
+  const ic0 = pre ? icons.indexOf(pre.icon) : 0;
+  modal(`<h2>${pre ? '💡 把孩子的提議加進任務' : '＋ 新增任務'}</h2>
+    ${pre ? '<p class="muted">名稱、圖示、類型已經帶入孩子的提議，可以調整。星露請依難度設定（一般 5–40）。</p>' : ''}
+    <label class="f">名稱</label><input id="tt" maxlength="30" placeholder="例：國文作業" value="${pre ? esc(pre.title) : ''}">
+    <label class="f">圖示</label><div class="row wrapflex" id="ics">${icons.map((i, n) => `<button class="btn small ${n === ic0 ? '' : 'ghost'}" data-ic="${i}" style="font-size:1.3em">${i}</button>`).join('')}</div>
     <label class="f">類型</label><select id="ty"><option value="focus">專注計時（自動驗證）</option><option value="practice">樂器練習（偵測聲音）</option><option value="homework">作業（家長核准）</option><option value="life">生活習慣</option></select>
     <div id="vbox"><label class="f">驗證方式</label><select id="vf"><option value="self">誠信回報</option><option value="parent">家長核准</option></select></div>
     <div class="grid2" style="grid-template-columns:1fr 1fr"><div><label class="f">星露</label><input id="en" type="number" value="20"></div><div id="mbox"><label class="f">分鐘</label><input id="mi" type="number" value="25"></div></div>
-    <label class="f">連結目標（選填）</label><select id="gl"><option value="">無</option>${db.goals.map(g => `<option value="${g.id}">${esc(g.title)}</option>`).join('')}</select>
+    <label class="f">連結目標（選填）</label><select id="gl"><option value="">無</option>${kid.goals.map(g => `<option value="${g.id}">${esc(g.title)}</option>`).join('')}</select>
     <label class="row" style="margin-top:12px"><input type="checkbox" id="rq" style="width:auto"> 必做（沒完成不能兌換）</label>
     <button class="btn big" style="margin-top:14px" id="ok">新增</button>`, o => {
-    let icon = icons[0];
+    let icon = icons[ic0];
+    if (pre && pre.type) o.querySelector('#ty').value = pre.type;
     o.querySelectorAll('[data-ic]').forEach(b => b.onclick = () => { icon = b.dataset.ic; o.querySelectorAll('[data-ic]').forEach(x => x.classList.toggle('ghost', x !== b)); });
     const sync = () => { const t = o.querySelector('#ty').value; o.querySelector('#mbox').classList.toggle('hide', !(t === 'focus' || t === 'practice')); o.querySelector('#vbox').classList.toggle('hide', t !== 'life'); };
     o.querySelector('#ty').onchange = sync; sync();
     o.querySelector('#ok').onclick = () => {
+      if (pre && pre.status) return o.remove(); // 同一個提議已經處理過（例如開了兩次）
       const title = o.querySelector('#tt').value.trim(); if (!title) return toast('請輸入名稱');
       const type = o.querySelector('#ty').value;
       const verify = type === 'homework' ? 'parent' : type === 'life' ? o.querySelector('#vf').value : 'auto';
       const t = { id: uid(), title, icon, type, verify, energy: Math.max(1, +o.querySelector('#en').value || 10), minutes: (type === 'focus' || type === 'practice') ? Math.max(1, +o.querySelector('#mi').value || 25) : 0, required: o.querySelector('#rq').checked };
       const g = o.querySelector('#gl').value; if (g) t.goalId = g;
-      db.tasks.push(t); log('note', { title: `新增任務：${title}`, energy: 0 }); save(); o.remove(); render();
+      withKid(kid, () => { db.tasks.push(t); log('note', { title: `新增任務：${title}`, energy: 0 }); if (onAdd) onAdd(t); });
+      save(); o.remove(); if (pre) toast(`已加入 ${kidLabel(kid)} 的任務 ✨`); render();
     };
   });
 }
