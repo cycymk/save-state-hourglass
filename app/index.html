@@ -167,6 +167,20 @@ label.f { display: block; margin: 10px 0 4px; font-weight: 700; font-size: .9em;
 :root[data-theme="teen"] .mem button.up { color: var(--ink); }
 @keyframes flip { from { transform: scaleX(.1); } }
 @media (prefers-reduced-motion: reduce) { .mem button.up { animation: none; } }
+/* 24 點 */
+.t24 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; width: min(100%, 320px); margin: 14px auto 10px; }
+.t24 button, .t24 i { min-height: 76px; border-radius: 16px; }
+.t24 button { background: var(--card); color: var(--ink); border: 3px solid var(--accent); font-size: 2em; font-weight: 800; box-shadow: 0 4px 0 var(--line); }
+.t24 button.frac { font-size: 1.5em; }
+.t24 button.on { background: var(--accent); color: #fff; }
+:root[data-theme="teen"] .t24 button.on { color: #071022; }
+.t24 button.win { background: var(--mint); border-color: var(--mint); color: #06281f; }
+.t24 i { background: var(--glass); border: 2px dashed var(--line); }
+.t24ops { display: flex; justify-content: center; gap: 10px; margin-bottom: 10px; }
+.t24ops button { width: 60px; height: 56px; border-radius: 14px; background: var(--glass); color: var(--accent); border: 2px solid var(--accent); font-size: 1.6em; font-weight: 800; }
+.t24ops button.on { background: var(--accent2); border-color: var(--accent2); color: #fff; }
+:root[data-theme="teen"] .t24ops button.on { color: #071022; }
+.t24steps { min-height: 2.6em; margin: 4px 0 10px; font-weight: 700; color: var(--accent); }
 /* 週報與徽章 */
 .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 10px 0; }
 @media (min-width: 600px) { .stats { grid-template-columns: repeat(4, 1fr); } }
@@ -947,7 +961,9 @@ function renderPuzzle() {
     slide: { n: '🔢 數字華容道', opts: [['3', '3×3 入門'], ['4', '4×4 挑戰']], lv: slideSize, run: runSlide,
       d: `點空格旁邊的數字把它滑過去，排成 1、2、3…，空格在右下角就完成了。完成 3×3 +${SLIDE_REWARD[3]}、4×4 +${SLIDE_REWARD[4]} 星露` },
     mem: { n: '🃏 記憶翻牌', opts: [['1', '🐾 圖案配對'], ['2', '🔤 英文配對']], lv: memLevel, run: runMem,
-      d: `一次翻兩張，一樣的就配對成功，全部配完就完成了。英文配對是把單字和圖案配在一起。完成圖案 +${MEM_REWARD[1]}、英文 +${MEM_REWARD[2]} 星露` }
+      d: `一次翻兩張，一樣的就配對成功，全部配完就完成了。英文配對是把單字和圖案配在一起。完成圖案 +${MEM_REWARD[1]}、英文 +${MEM_REWARD[2]} 星露` },
+    t24: { n: '🧮 24 點', opts: [['1', '入門 1–9'], ['2', '挑戰 1–13']], lv: t24Level, run: run24,
+      d: `用四張牌和 + − × ÷ 算出 24，一輪 ${T24_ROUND} 題。每答對一題，入門 +${T24_REWARD[1]}、挑戰 +${T24_REWARD[2]} 星露` }
   };
   const g = G[puzzleGame] || G.quiz;
   const lv = puzzleLv = g.lv();
@@ -956,7 +972,7 @@ function renderPuzzle() {
     <h2>${g.n}</h2><p class="muted">${g.d}，今天還能拿 <b>${left}</b> 星露。</p>
     <div class="seg">${g.opts.map(([v, n]) => `<button class="btn small ${+v === lv ? '' : 'ghost'}" data-lv="${v}">${n}</button>`).join('')}</div>
     <div id="qz"><button class="btn big" id="qs">開始挑戰</button></div>
-    <p class="muted" style="margin-top:14px">更多小遊戲（24 點、成語接龍）會在之後版本加入</p></div>`;
+    <p class="muted" style="margin-top:14px">更多小遊戲（成語接龍）會在之後版本加入</p></div>`;
   $('#view').querySelectorAll('[data-game]').forEach(b => b.onclick = () => { puzzleGame = b.dataset.game; render(); });
   $('#view').querySelectorAll('[data-lv]').forEach(b => b.onclick = () => { puzzleLv = +b.dataset.lv; $('#view').querySelectorAll('[data-lv]').forEach(x => x.classList.toggle('ghost', x !== b)); });
   $('#qs').onclick = () => g.run(puzzleLv);
@@ -1103,6 +1119,92 @@ function runMem(lv) {
     $('#qs2').onclick = () => runMem(puzzleLv);
   };
   draw();
+}
+
+/* ========== puzzle: 24 點 ========== */
+// 1 = 入門（1–9，只用整數就算得出來）；2 = 挑戰（1–13，可能要用到分數）；一輪 3 題，每答對一題給星露
+const T24_REWARD = { 1: 2, 2: 3 }, T24_ROUND = 3;
+const t24Level = () => (+S().grade || 0) >= 7 ? 2 : 1; // 國中預設挑戰
+// 分數：[分子, 分母]，分母永遠是正的
+const fgcd = (a, b) => b ? fgcd(b, a % b) : Math.abs(a) || 1;
+const fr = (n, d = 1) => { if (d < 0) { n = -n; d = -d; } const g = fgcd(n, d); return [n / g, d / g]; };
+const fcalc = (a, op, b) => op === '+' ? fr(a[0] * b[1] + b[0] * a[1], a[1] * b[1]) : op === '−' ? fr(a[0] * b[1] - b[0] * a[1], a[1] * b[1])
+  : op === '×' ? fr(a[0] * b[0], a[1] * b[1]) : b[0] === 0 ? null : fr(a[0] * b[1], a[1] * b[0]);
+const fstr = a => a[1] === 1 ? String(a[0]) : `${a[0]}/${a[1]}`;
+// 找一組解，回傳算式字串；入門只走「整數、不為負」的路
+function t24Solve(cards, intOnly) {
+  if (cards.length === 1) return cards[0].v[0] === 24 && cards[0].v[1] === 1 ? cards[0].e : null;
+  for (let i = 0; i < cards.length; i++) for (let j = 0; j < cards.length; j++) {
+    if (i === j) continue;
+    const rest = cards.filter((_, k) => k !== i && k !== j), a = cards[i], b = cards[j];
+    for (const op of ['+', '−', '×', '÷']) {
+      if ((op === '+' || op === '×') && i > j) continue; // 交換律，少算一半
+      const v = fcalc(a.v, op, b.v);
+      if (!v || (intOnly && (v[1] !== 1 || v[0] < 0))) continue;
+      const e = rest.length ? `(${a.e} ${op} ${b.e})` : `${a.e} ${op} ${b.e}`;
+      const s = t24Solve([...rest, { v, e }], intOnly);
+      if (s) return s;
+    }
+  }
+  return null;
+}
+function t24Make(lv) {
+  const max = lv === 2 ? 13 : 9;
+  for (;;) {
+    const nums = Array.from({ length: 4 }, () => 1 + Math.floor(Math.random() * max));
+    const sol = t24Solve(nums.map(n => ({ v: fr(n), e: String(n) })), lv === 1);
+    if (sol) return { nums, sol };
+  }
+}
+function run24(lv) {
+  let q = 0, solved = 0, cur, cards, hist, steps, pick = -1, op = '', shown = false, won = false;
+  const box = $('#qz');
+  const next = () => {
+    cur = t24Make(lv); cards = cur.nums.map(n => fr(n)); hist = []; steps = []; pick = -1; op = ''; shown = won = false; draw();
+  };
+  const draw = () => {
+    box.innerHTML = `<div class="row between"><span class="pill">第 ${q + 1} / ${T24_ROUND} 題・答對 ${solved}</span>
+        <span class="pill gold">${cur.nums.join('　')}</span></div>
+      <div class="t24">${cards.map((c, i) => c ? `<button data-c="${i}" class="${i === pick ? 'on' : ''} ${c[1] !== 1 ? 'frac' : ''} ${won ? 'win' : ''}">${fstr(c)}</button>` : '<i></i>').join('')}</div>
+      <div class="t24ops">${['+', '−', '×', '÷'].map(o => `<button data-o="${o}" class="${o === op ? 'on' : ''}" aria-label="${o}">${o}</button>`).join('')}</div>
+      <div class="t24steps">${steps.map(s => `<div>${s}</div>`).join('') || `<span class="muted">${shown ? '' : '點一張牌 → 點運算 → 再點一張牌'}</span>`}</div>
+      ${shown ? `<p>${won ? '🎉 答對了！算出 24 了' : `一種算法：<b>${cur.sol} = 24</b>`}</p><button class="btn" id="tn">${q + 1 < T24_ROUND ? '下一題 ▶' : '看結果'}</button>`
+        : `<div class="row wrapflex" style="justify-content:center;gap:8px"><button class="btn small ghost" id="tu" ${hist.length ? '' : 'disabled'}>↩️ 上一步</button>
+        <button class="btn small ghost" id="tr" ${hist.length ? '' : 'disabled'}>🔄 重來</button><button class="btn small ghost" id="ta">🏳️ 看答案</button></div>`}
+      <p class="muted">四張牌都要用到、每張用一次，用 + − × ÷ 算出 24。</p>`;
+    box.querySelectorAll('[data-c]').forEach(b => b.onclick = () => tapCard(+b.dataset.c));
+    box.querySelectorAll('[data-o]').forEach(b => b.onclick = () => { if (shown) return; if (pick < 0) return sfx('soft'); op = op === b.dataset.o ? '' : b.dataset.o; sfx('tap'); draw(); });
+    if (shown) { $('#tn').onclick = () => { q++; q < T24_ROUND ? next() : finish(); }; return; }
+    $('#tu').onclick = () => { const h = hist.pop(); if (!h) return; cards = h.cards; steps = h.steps; pick = -1; op = ''; draw(); };
+    $('#tr').onclick = () => { if (!hist.length) return; cards = hist[0].cards; steps = []; hist = []; pick = -1; op = ''; draw(); };
+    $('#ta').onclick = () => { shown = true; pick = -1; op = ''; draw(); };
+  };
+  const tapCard = i => {
+    if (shown) return;
+    if (pick < 0 || !op || i === pick) { pick = i === pick ? -1 : i; op = ''; sfx('tap'); return draw(); }
+    const a = cards[pick], b = cards[i], v = fcalc(a, op, b);
+    if (!v) { sfx('soft'); toast('不能除以 0 喔'); return; }
+    hist.push({ cards: cards.slice(), steps: steps.slice() });
+    steps.push(`${fstr(a)} ${op} ${fstr(b)} = ${fstr(v)}`);
+    cards = cards.slice(); cards[pick] = null; cards[i] = v; pick = -1; op = '';
+    const left = cards.filter(Boolean);
+    if (left.length === 1) {
+      if (left[0][0] === 24 && left[0][1] === 1) { solved++; sfx('right'); shown = won = true; draw(); return; }
+      sfx('soft'); toast(`算出來是 ${fstr(left[0])}，按「上一步」換個算法試試`, 2600);
+    } else sfx('tap');
+    draw();
+  };
+  const finish = () => {
+    const can = Math.max(0, S().puzzleDailyCap - puzzleToday());
+    const g = Math.min(can, solved * T24_REWARD[lv]);
+    let msg = `${lv === 2 ? '挑戰' : '入門'}：${T24_ROUND} 題答對 ${solved} 題。`;
+    if (solved === T24_ROUND) msg += ' 全對，計算魔法師 🧮';
+    if (g > 0) { const res = addEnergy(g, { title: `24 點 ${lv === 2 ? '挑戰' : '入門'} 答對 ${solved} 題`, source: 'puzzle' }); celebrate(res, '24 點'); msg += ` 獲得 ${res.gained} 星露！`; }
+    else msg += solved ? ' 今天益智能量已滿，可以繼續玩當作放鬆～' : ' 看過答案也是一種學習，再挑戰一次吧！';
+    box.innerHTML = `<div class="quiz-q">🎉</div><p>${msg}</p><button class="btn" id="qs2">再玩一次</button>`;
+    $('#qs2').onclick = () => run24(puzzleLv);
+  };
+  next();
 }
 
 /* ========== 週報、連續天數、徽章 ========== */
