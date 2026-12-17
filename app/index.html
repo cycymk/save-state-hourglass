@@ -181,6 +181,17 @@ label.f { display: block; margin: 10px 0 4px; font-weight: 700; font-size: .9em;
 .t24ops button.on { background: var(--accent2); border-color: var(--accent2); color: #fff; }
 :root[data-theme="teen"] .t24ops button.on { color: #071022; }
 .t24steps { min-height: 2.6em; margin: 4px 0 10px; font-weight: 700; color: var(--accent); }
+/* 文字魔法（部首拼字、成語接龍） */
+.zq { margin: 16px 0 6px; font-size: 2.2em; font-weight: 800; letter-spacing: .08em; line-height: 1.3; }
+.zq b { color: var(--accent); }
+.zq small { display: block; font-size: .38em; font-weight: 400; letter-spacing: 0; color: var(--muted); }
+.zopts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; width: min(100%, 360px); margin: 12px auto 10px; }
+.zopts button { min-height: 64px; border-radius: 16px; background: var(--card); color: var(--ink); border: 3px solid var(--accent); font-size: 1.5em; font-weight: 800; box-shadow: 0 4px 0 var(--line); padding: 6px; }
+.zopts.big button { font-size: 2.2em; }
+.zopts button.ok { background: var(--mint); border-color: var(--mint); color: #06281f; }
+.zopts button.no { opacity: .45; }
+.zopts button.miss { border-style: dashed; }
+.zres { min-height: 2.6em; font-weight: 700; }
 /* 週報與徽章 */
 .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 10px 0; }
 @media (min-width: 600px) { .stats { grid-template-columns: repeat(4, 1fr); } }
@@ -963,7 +974,9 @@ function renderPuzzle() {
     mem: { n: '🃏 記憶翻牌', opts: [['1', '🐾 圖案配對'], ['2', '🔤 英文配對']], lv: memLevel, run: runMem,
       d: `一次翻兩張，一樣的就配對成功，全部配完就完成了。英文配對是把單字和圖案配在一起。完成圖案 +${MEM_REWARD[1]}、英文 +${MEM_REWARD[2]} 星露` },
     t24: { n: '🧮 24 點', opts: [['1', '入門 1–9'], ['2', '挑戰 1–13']], lv: t24Level, run: run24,
-      d: `用四張牌和 + − × ÷ 算出 24，一輪 ${T24_ROUND} 題。每答對一題，入門 +${T24_REWARD[1]}、挑戰 +${T24_REWARD[2]} 星露` }
+      d: `用四張牌和 + − × ÷ 算出 24，一輪 ${T24_ROUND} 題。每答對一題，入門 +${T24_REWARD[1]}、挑戰 +${T24_REWARD[2]} 星露` },
+    zi: { n: '📜 文字魔法', opts: [['1', '🧩 部首拼字'], ['2', '🐉 成語接龍']], lv: ziLevel, run: runZi,
+      d: `部首拼字：兩個部件合成哪個字？成語接龍：選出能接下去的成語。一輪 ${ZI_ROUND} 題，每答對一題，拼字 +${ZI_REWARD[1]}、接龍 +${ZI_REWARD[2]} 星露` }
   };
   const g = G[puzzleGame] || G.quiz;
   const lv = puzzleLv = g.lv();
@@ -971,8 +984,7 @@ function renderPuzzle() {
     <div class="seg">${Object.keys(G).map(k => `<button class="btn small ${G[k] === g ? 'alt' : 'ghost'}" data-game="${k}">${G[k].n}</button>`).join('')}</div>
     <h2>${g.n}</h2><p class="muted">${g.d}，今天還能拿 <b>${left}</b> 星露。</p>
     <div class="seg">${g.opts.map(([v, n]) => `<button class="btn small ${+v === lv ? '' : 'ghost'}" data-lv="${v}">${n}</button>`).join('')}</div>
-    <div id="qz"><button class="btn big" id="qs">開始挑戰</button></div>
-    <p class="muted" style="margin-top:14px">更多小遊戲（成語接龍）會在之後版本加入</p></div>`;
+    <div id="qz"><button class="btn big" id="qs">開始挑戰</button></div></div>`;
   $('#view').querySelectorAll('[data-game]').forEach(b => b.onclick = () => { puzzleGame = b.dataset.game; render(); });
   $('#view').querySelectorAll('[data-lv]').forEach(b => b.onclick = () => { puzzleLv = +b.dataset.lv; $('#view').querySelectorAll('[data-lv]').forEach(x => x.classList.toggle('ghost', x !== b)); });
   $('#qs').onclick = () => g.run(puzzleLv);
@@ -1203,6 +1215,76 @@ function run24(lv) {
     else msg += solved ? ' 今天益智能量已滿，可以繼續玩當作放鬆～' : ' 看過答案也是一種學習，再挑戰一次吧！';
     box.innerHTML = `<div class="quiz-q">🎉</div><p>${msg}</p><button class="btn" id="qs2">再玩一次</button>`;
     $('#qs2').onclick = () => run24(puzzleLv);
+  };
+  next();
+}
+
+/* ========== puzzle: 文字魔法 ========== */
+// 1 = 部首拼字（兩個部件合成一個字）；2 = 成語接龍（上一個成語的最後一個字 = 下一個成語的第一個字）
+const ZI_REWARD = { 1: 1, 2: 2 }, ZI_ROUND = 5;
+const ziLevel = () => (+S().grade || 0) >= 5 ? 2 : 1; // 小五以上預設成語接龍
+// [部件1, 部件2, 答案, 左右 | 上下]
+const ZI_PARTS = [['日', '月', '明', 'lr'], ['木', '木', '林', 'lr'], ['女', '子', '好', 'lr'], ['口', '鳥', '鳴', 'lr'], ['亻', '木', '休', 'lr'],
+  ['氵', '青', '清', 'lr'], ['日', '青', '晴', 'lr'], ['目', '青', '睛', 'lr'], ['言', '青', '請', 'lr'], ['忄', '青', '情', 'lr'],
+  ['亻', '言', '信', 'lr'], ['小', '大', '尖', 'tb'], ['不', '正', '歪', 'tb'], ['田', '力', '男', 'tb'], ['火', '火', '炎', 'tb'],
+  ['日', '生', '星', 'tb'], ['木', '目', '相', 'lr'], ['女', '生', '姓', 'lr'], ['禾', '口', '和', 'lr'], ['氵', '每', '海', 'lr'],
+  ['氵', '少', '沙', 'lr'], ['艹', '早', '草', 'tb'], ['亻', '門', '們', 'lr'], ['門', '口', '問', 'tb'], ['門', '耳', '聞', 'tb'],
+  ['木', '支', '枝', 'lr'], ['扌', '丁', '打', 'lr'], ['扌', '白', '拍', 'lr'], ['言', '舌', '話', 'lr'], ['魚', '羊', '鮮', 'lr'],
+  ['山', '石', '岩', 'tb'], ['日', '寺', '時', 'lr'], ['亻', '也', '他', 'lr'], ['女', '也', '她', 'lr'], ['土', '也', '地', 'lr'],
+  ['氵', '也', '池', 'lr'], ['糸', '工', '紅', 'lr'], ['金', '艮', '銀', 'lr'], ['木', '交', '校', 'lr'], ['犭', '苗', '貓', 'lr'],
+  ['犭', '句', '狗', 'lr'], ['虫', '工', '虹', 'lr'], ['雨', '田', '雷', 'tb'], ['口', '乞', '吃', 'lr'], ['氵', '舌', '活', 'lr'],
+  ['日', '免', '晚', 'lr'], ['目', '艮', '眼', 'lr'], ['足', '艮', '跟', 'lr'], ['木', '艮', '根', 'lr'], ['亻', '尔', '你', 'lr'],
+  ['相', '心', '想', 'tb'], ['田', '心', '思', 'tb'], ['女', '馬', '媽', 'lr'], ['父', '巴', '爸', 'tb'], ['王', '求', '球', 'lr']];
+const ZI_IDIOMS = ['一心一意', '三心二意', '意氣風發', '發揚光大', '大公無私', '私心雜念', '念念不忘', '忘恩負義', '義不容辭', '辭舊迎新',
+  '新陳代謝', '謝天謝地', '地大物博', '博學多才', '才高八斗', '斗轉星移', '移山倒海', '人山人海', '海闊天空', '空前絕後',
+  '後來居上', '上下一心', '心想事成', '成竹在胸', '胸有成竹', '竹報平安', '安居樂業', '天長地久', '久別重逢', '逢凶化吉',
+  '吉人天相', '相親相愛', '愛不釋手', '手忙腳亂', '自言自語', '語重心長', '長年累月', '十全十美', '美中不足', '足智多謀',
+  '日新月異', '異口同聲', '聲東擊西', '學以致用', '用心良苦', '苦盡甘來', '來日方長'];
+// 出一題：答案 + 3 個不會也是正確答案的選項，順序打亂
+function ziMake(lv, used) {
+  if (lv === 1) {
+    const pool = ZI_PARTS.filter(p => !used.has(p[2])), p = pool[Math.floor(Math.random() * pool.length)];
+    // 優先用有相同部件的字當選項，比較需要想一想
+    const near = shuffled(ZI_PARTS.filter(x => x !== p && (x[0] === p[0] || x[1] === p[1] || x[0] === p[1] || x[1] === p[0])));
+    const far = shuffled(ZI_PARTS.filter(x => x !== p && !near.includes(x)));
+    return { key: p[2], ans: p[2], parts: p, opts: shuffled([p[2], ...[...near, ...far].slice(0, 3).map(x => x[2])]) };
+  }
+  const pool = ZI_IDIOMS.filter(a => !used.has(a) && ZI_IDIOMS.some(b => b !== a && b[0] === a[3]));
+  const q = pool[Math.floor(Math.random() * pool.length)];
+  const ans = shuffled(ZI_IDIOMS.filter(b => b !== q && b[0] === q[3]))[0];
+  const wrong = shuffled(ZI_IDIOMS.filter(b => b !== q && b[0] !== q[3])).slice(0, 3);
+  return { key: q, q, ans, opts: shuffled([ans, ...wrong]) };
+}
+function runZi(lv) {
+  const used = new Set(); let n = 0, right = 0, cur, picked = '';
+  const box = $('#qz');
+  const next = () => { cur = ziMake(lv, used); used.add(cur.key); picked = ''; draw(); };
+  const draw = () => {
+    const done = !!picked, p = cur.parts;
+    const head = lv === 1
+      ? `<div class="zq">${p[0]} ＋ ${p[1]} ＝ <b>${done ? cur.ans : '？'}</b><small>${p[3] === 'tb' ? '上下合起來' : '左右合起來'}</small></div>`
+      : `<div class="zq">${cur.q.slice(0, 3)}<b>${cur.q[3]}</b> → <b>${cur.q[3]}</b>…<small>選一個「${cur.q[3]}」開頭的成語接下去</small></div>`;
+    box.innerHTML = `<div class="row between"><span class="pill">第 ${n + 1} / ${ZI_ROUND} 題・答對 ${right}</span></div>${head}
+      <div class="zopts ${lv === 1 ? 'big' : ''}">${cur.opts.map(o => `<button data-o="${o}" class="${!done ? '' : o === cur.ans ? (picked === o ? 'ok' : 'ok miss') : picked === o ? '' : 'no'}">${o}</button>`).join('')}</div>
+      <div class="zres">${!done ? '' : picked === cur.ans ? '🎉 答對了！' : `是「${cur.ans}」喔，記起來下次就會了 ✨`}</div>
+      ${done ? `<button class="btn" id="zn">${n + 1 < ZI_ROUND ? '下一題 ▶' : '看結果'}</button>` : ''}`;
+    if (done) { $('#zn').onclick = () => { n++; n < ZI_ROUND ? next() : finish(); }; return; }
+    box.querySelectorAll('[data-o]').forEach(b => b.onclick = () => {
+      picked = b.dataset.o;
+      if (picked === cur.ans) { right++; sfx('right'); } else sfx('soft');
+      draw();
+    });
+  };
+  const finish = () => {
+    const name = lv === 2 ? '成語接龍' : '部首拼字';
+    const can = Math.max(0, S().puzzleDailyCap - puzzleToday());
+    const g = Math.min(can, right * ZI_REWARD[lv]);
+    let msg = `${name}：${ZI_ROUND} 題答對 ${right} 題。`;
+    if (right === ZI_ROUND) msg += ' 全對，文字魔法師 📜';
+    if (g > 0) { const res = addEnergy(g, { title: `文字魔法 ${name} 答對 ${right} 題`, source: 'puzzle' }); celebrate(res, '文字魔法'); msg += ` 獲得 ${res.gained} 星露！`; }
+    else msg += right ? ' 今天益智能量已滿，可以繼續玩當作放鬆～' : ' 每一題都看過答案了，再挑戰一次吧！';
+    box.innerHTML = `<div class="quiz-q">🎉</div><p>${msg}</p><button class="btn" id="qs2">再玩一次</button>`;
+    $('#qs2').onclick = () => runZi(puzzleLv);
   };
   next();
 }
