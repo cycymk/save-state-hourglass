@@ -259,7 +259,7 @@ function seed() {
       { id: g1, title: '段考前完成數學習作 ×5', due: addDays(25), kind: 'count', target: 5, created: dayKey() },
       { id: g2, title: '音樂比賽：每天練琴 60 分', due: addDays(30), kind: 'daily', target: 60, created: dayKey() }
     ],
-    logs: [], pending: [], appeals: [], ideas: []
+    logs: [], pending: [], appeals: [], ideas: [], words: []
   };
 }
 const GRADES = [[1, '小一'], [2, '小二'], [3, '小三'], [4, '小四'], [5, '小五'], [6, '小六'], [7, '國一'], [8, '國二'], [9, '國三']];
@@ -267,7 +267,7 @@ const gradeName = g => (GRADES.find(x => x[0] === +g) || [0, ''])[1];
 // 舊資料相容：新欄位用預設值補上，絕不覆蓋已有資料
 function upgradeKid(p) {
   const d = seed(); p.settings = Object.assign(d.settings, p.settings); p.state = Object.assign(d.state, p.state);
-  ['tasks', 'goals', 'logs', 'pending', 'appeals', 'ideas'].forEach(k => { if (!Array.isArray(p[k])) p[k] = k === 'tasks' || k === 'goals' ? d[k] : []; });
+  ['tasks', 'goals', 'logs', 'pending', 'appeals', 'ideas', 'words'].forEach(k => { if (!Array.isArray(p[k])) p[k] = k === 'tasks' || k === 'goals' ? d[k] : []; });
   if (!p.id) p.id = uid();
   return p;
 }
@@ -975,8 +975,8 @@ function renderPuzzle() {
       d: `一次翻兩張，一樣的就配對成功，全部配完就完成了。英文配對是把單字和圖案配在一起。完成圖案 +${MEM_REWARD[1]}、英文 +${MEM_REWARD[2]} 星露` },
     t24: { n: '🧮 24 點', opts: [['1', '入門 1–9'], ['2', '挑戰 1–13']], lv: t24Level, run: run24,
       d: `用四張牌和 + − × ÷ 算出 24，一輪 ${T24_ROUND} 題。每答對一題，入門 +${T24_REWARD[1]}、挑戰 +${T24_REWARD[2]} 星露` },
-    zi: { n: '📜 文字魔法', opts: [['1', '🧩 部首拼字'], ['2', '🐉 成語接龍']], lv: ziLevel, run: runZi,
-      d: `部首拼字：兩個部件合成哪個字？成語接龍：選出能接下去的成語。一輪 ${ZI_ROUND} 題，每答對一題，拼字 +${ZI_REWARD[1]}、接龍 +${ZI_REWARD[2]} 星露` }
+    zi: { n: '📜 文字魔法', opts: [['1', '🧩 部首拼字'], ['2', '🐉 成語接龍'], ['3', '✏️ 本週生字']], lv: ziLevel, run: runZi,
+      d: `部首拼字：兩個部件合成哪個字？成語接龍：選出能接下去的成語。本週生字：爸媽出的詞語少了一個字，選出來。一輪 ${ZI_ROUND} 題，每答對一題，拼字和生字 +${ZI_REWARD[1]}、接龍 +${ZI_REWARD[2]} 星露${db.words.length ? `（本週生字 ${db.words.length} 個）` : ''}` }
   };
   const g = G[puzzleGame] || G.quiz;
   const lv = puzzleLv = g.lv();
@@ -1221,8 +1221,10 @@ function run24(lv) {
 
 /* ========== puzzle: 文字魔法 ========== */
 // 1 = 部首拼字（兩個部件合成一個字）；2 = 成語接龍（上一個成語的最後一個字 = 下一個成語的第一個字）
-const ZI_REWARD = { 1: 1, 2: 2 }, ZI_ROUND = 5;
-const ziLevel = () => (+S().grade || 0) >= 5 ? 2 : 1; // 小五以上預設成語接龍
+// 3 = 本週生字（家長在家長區輸入的詞語，挖掉一個字讓孩子選）
+const ZI_REWARD = { 1: 1, 2: 2, 3: 1 }, ZI_ROUND = 5, ZI_WORD_MIN = 3;
+// 家長有出本週生字就預設它；否則小五以上預設成語接龍
+const ziLevel = () => db.words.length >= ZI_WORD_MIN ? 3 : (+S().grade || 0) >= 5 ? 2 : 1;
 // [部件1, 部件2, 答案, 左右 | 上下]
 const ZI_PARTS = [['日', '月', '明', 'lr'], ['木', '木', '林', 'lr'], ['女', '子', '好', 'lr'], ['口', '鳥', '鳴', 'lr'], ['亻', '木', '休', 'lr'],
   ['氵', '青', '清', 'lr'], ['日', '青', '晴', 'lr'], ['目', '青', '睛', 'lr'], ['言', '青', '請', 'lr'], ['忄', '青', '情', 'lr'],
@@ -1242,6 +1244,16 @@ const ZI_IDIOMS = ['一心一意', '三心二意', '意氣風發', '發揚光大
   '日新月異', '異口同聲', '聲東擊西', '學以致用', '用心良苦', '苦盡甘來', '來日方長'];
 // 出一題：答案 + 3 個不會也是正確答案的選項，順序打亂
 function ziMake(lv, used) {
+  if (lv === 3) {
+    const list = db.words, fresh = list.filter(x => !used.has(x.w)), item = shuffled(fresh.length ? fresh : list)[0], w = item.w;
+    const i = Math.floor(Math.random() * w.length), ans = w[i];
+    // 干擾字：先用其他生字裡的字（同一課比較像），不夠再用內建題庫的字；換上去不能剛好變成另一個生字
+    const words = new Set(list.map(x => x.w)), bad = c => c === ans || words.has(w.slice(0, i) + c + w.slice(i + 1));
+    const mine = [...new Set(list.flatMap(x => x.w === w ? [] : [...x.w]))].filter(c => !bad(c));
+    const more = [...new Set([...ZI_PARTS.map(x => x[2]), ...ZI_IDIOMS.join('')])].filter(c => !bad(c) && !mine.includes(c));
+    const wrong = [...shuffled(mine), ...shuffled(more)].slice(0, 3);
+    return { key: w, ans, word: w, pos: i, hint: item.hint, opts: shuffled([ans, ...wrong]) };
+  }
   if (lv === 1) {
     const pool = ZI_PARTS.filter(p => !used.has(p[2])), p = pool[Math.floor(Math.random() * pool.length)];
     // 優先用有相同部件的字當選項，比較需要想一想
@@ -1256,37 +1268,78 @@ function ziMake(lv, used) {
   return { key: q, q, ans, opts: shuffled([ans, ...wrong]) };
 }
 function runZi(lv) {
-  const used = new Set(); let n = 0, right = 0, cur, picked = '';
+  const used = new Set(), miss = []; let n = 0, right = 0, cur, picked = '';
   const box = $('#qz');
+  if (lv === 3 && db.words.length < ZI_WORD_MIN) {
+    box.innerHTML = `<div class="quiz-q">✏️</div><p>本週生字還沒準備好～<br>請爸媽到「家長區 → 📜 文字魔法題庫」輸入至少 ${ZI_WORD_MIN} 個詞語。</p><p class="muted">先玩部首拼字或成語接龍吧！</p>`;
+    return;
+  }
   const next = () => { cur = ziMake(lv, used); used.add(cur.key); picked = ''; draw(); };
   const draw = () => {
     const done = !!picked, p = cur.parts;
-    const head = lv === 1
+    const head = lv === 3
+      ? `<div class="zq">${[...cur.word].map((c, i) => i === cur.pos ? `<b>${done ? c : '？'}</b>` : c).join('')}<small>${cur.hint ? '提示：' + esc(cur.hint) : '選出少掉的那個字'}</small></div>`
+      : lv === 1
       ? `<div class="zq">${p[0]} ＋ ${p[1]} ＝ <b>${done ? cur.ans : '？'}</b><small>${p[3] === 'tb' ? '上下合起來' : '左右合起來'}</small></div>`
       : `<div class="zq">${cur.q.slice(0, 3)}<b>${cur.q[3]}</b> → <b>${cur.q[3]}</b>…<small>選一個「${cur.q[3]}」開頭的成語接下去</small></div>`;
     box.innerHTML = `<div class="row between"><span class="pill">第 ${n + 1} / ${ZI_ROUND} 題・答對 ${right}</span></div>${head}
-      <div class="zopts ${lv === 1 ? 'big' : ''}">${cur.opts.map(o => `<button data-o="${o}" class="${!done ? '' : o === cur.ans ? (picked === o ? 'ok' : 'ok miss') : picked === o ? '' : 'no'}">${o}</button>`).join('')}</div>
+      <div class="zopts ${lv !== 2 ? 'big' : ''}">${cur.opts.map(o => `<button data-o="${o}" class="${!done ? '' : o === cur.ans ? (picked === o ? 'ok' : 'ok miss') : picked === o ? '' : 'no'}">${o}</button>`).join('')}</div>
       <div class="zres">${!done ? '' : picked === cur.ans ? '🎉 答對了！' : `是「${cur.ans}」喔，記起來下次就會了 ✨`}</div>
       ${done ? `<button class="btn" id="zn">${n + 1 < ZI_ROUND ? '下一題 ▶' : '看結果'}</button>` : ''}`;
     if (done) { $('#zn').onclick = () => { n++; n < ZI_ROUND ? next() : finish(); }; return; }
     box.querySelectorAll('[data-o]').forEach(b => b.onclick = () => {
       picked = b.dataset.o;
-      if (picked === cur.ans) { right++; sfx('right'); } else sfx('soft');
+      if (picked === cur.ans) { right++; sfx('right'); } else { sfx('soft'); if (cur.word) miss.push(cur.word); }
       draw();
     });
   };
   const finish = () => {
-    const name = lv === 2 ? '成語接龍' : '部首拼字';
+    const name = lv === 3 ? '本週生字' : lv === 2 ? '成語接龍' : '部首拼字';
     const can = Math.max(0, S().puzzleDailyCap - puzzleToday());
     const g = Math.min(can, right * ZI_REWARD[lv]);
     let msg = `${name}：${ZI_ROUND} 題答對 ${right} 題。`;
     if (right === ZI_ROUND) msg += ' 全對，文字魔法師 📜';
     if (g > 0) { const res = addEnergy(g, { title: `文字魔法 ${name} 答對 ${right} 題`, source: 'puzzle' }); celebrate(res, '文字魔法'); msg += ` 獲得 ${res.gained} 星露！`; }
     else msg += right ? ' 今天益智能量已滿，可以繼續玩當作放鬆～' : ' 每一題都看過答案了，再挑戰一次吧！';
-    box.innerHTML = `<div class="quiz-q">🎉</div><p>${msg}</p><button class="btn" id="qs2">再玩一次</button>`;
+    box.innerHTML = `<div class="quiz-q">🎉</div><p>${msg}</p>${miss.length ? `<p class="muted">再看一下這幾個：<b>${miss.join('、')}</b></p>` : ''}<button class="btn" id="qs2">再玩一次</button>`;
     $('#qs2').onclick = () => runZi(puzzleLv);
   };
   next();
+}
+
+// 家長區：文字魔法題庫（每個孩子各自一份，不是規則，所以哪天都能改）
+const ZI_WORD_MAX = 60, isHan = s => /^[\u3400-\u9fff\uf900-\ufaff]{2,8}$/.test(s);
+const wordsText = () => db.words.map(x => x.hint ? `${x.w}=${x.hint}` : x.w).join('\n');
+// 一行可以寫好幾個詞（用空白、逗號、頓號分開）；要加提示就一行一個「詞語=提示」
+function parseWords(txt) {
+  const out = [], bad = [], seen = new Set();
+  txt.split(/\n/).forEach(line => {
+    line = line.trim(); if (!line) return;
+    const m = line.match(/^([^=＝]+)[=＝](.*)$/);
+    const items = m ? [[m[1].trim(), m[2].trim().slice(0, 20)]] : line.split(/[\s,，、;；。]+/).filter(Boolean).map(w => [w, '']);
+    items.forEach(([w, hint]) => {
+      if (!isHan(w)) return bad.push(w);
+      if (!seen.has(w) && out.length < ZI_WORD_MAX) { seen.add(w); out.push(hint ? { w, hint } : { w }); }
+    });
+  });
+  return { out, bad };
+}
+function wordCardHTML() {
+  return `<div class="card"><h2>📜 文字魔法題庫（${esc(kidLabel(db))}）</h2>
+    <p class="muted">輸入學校這週的生字詞或成語，孩子在「🧩 益智 → 📜 文字魔法 → ✏️ 本週生字」練習：詞語會少一個字，從四個字裡選出來。至少 ${ZI_WORD_MIN} 個、最多 ${ZI_WORD_MAX} 個，每個 2–8 個國字。</p>
+    <textarea id="wtx" rows="5" placeholder="例：清楚 晴天 眼睛 邀請&#10;一心一意&#10;心情=ㄒㄧㄣ ㄑㄧㄥˊ">${esc(wordsText())}</textarea>
+    <p class="muted">可以用空白或逗號分開；想給提示就一行一個「詞語=提示」（例如注音或意思，提示裡不要寫到詞語本身的字）。</p>
+    <div class="row"><button class="btn small" id="wsave">💾 儲存題庫</button><span class="muted">目前 ${db.words.length} 個</span></div>
+  </div>`;
+}
+function saveWords(txt) {
+  const { out, bad } = parseWords(txt);
+  const same = JSON.stringify(out) === JSON.stringify(db.words);
+  db.words = out;
+  if (!same) log('note', { title: `家長更新了文字魔法題庫（${out.length} 個詞語）`, energy: 0 });
+  save(); render();
+  if (bad.length) toast(`已儲存 ${out.length} 個；這些沒有加入（只能是 2–8 個國字）：${bad.slice(0, 5).join('、')}${bad.length > 5 ? '…' : ''}`, 4000);
+  else toast(out.length && out.length < ZI_WORD_MIN ? `已儲存，再加 ${ZI_WORD_MIN - out.length} 個就能開始練習` : `已儲存 ${out.length} 個詞語 📜`);
 }
 
 /* ========== 週報、連續天數、徽章 ========== */
@@ -1673,6 +1726,8 @@ function renderParent() {
     ${db.goals.map(g => `<div class="task"><div class="t"><b>${esc(g.title)}</b><span class="muted">截止 ${g.due}・${g.kind === 'count' ? '完成 ' + g.target + ' 次' : '每天 ' + g.target + ' 分'}</span></div><button class="btn small ghost" data-gdel="${g.id}">刪除</button></div>`).join('')}
   </div>
 
+  ${wordCardHTML()}
+
   <div class="card"><h2>📝 家庭契約與規則</h2>
     ${set.contractSigned ? `<p>✅ ${esc(set.kidName)} 與家長已於 ${fmtTime(set.contractSigned)} 簽署。</p>` : '<p class="muted">首次使用：和孩子一起調整下面的規則，再按「親子一起簽署」。</p>'}
     <p class="muted">${canEdit ? '🟢 今天可以修改規則。' : `🔒 規則只能在「家庭會議日」（週${WEEK[set.ruleChangeDay]}）修改，家長和孩子都要遵守。`}</p>
@@ -1723,6 +1778,7 @@ function renderParent() {
   });
   V.querySelectorAll('[data-theme]').forEach(b => b.onclick = () => { set.theme = b.dataset.theme; save(); render(); });
   $('#addTask').onclick = () => taskForm(); $('#addGoal').onclick = goalForm;
+  $('#wsave').onclick = () => saveWords($('#wtx').value);
   $('#setpin').onclick = () => newPin('新的家長密碼（4 位數字）', v => { fam.pin = v; save(); toast('家長密碼已更新 🔑'); });
   $('#fast').onclick = () => { set.fast = !set.fast; save(); render(); };
   $('#adjok').onclick = () => { const n = parseInt($('#adj').value, 10); if (!n) return; const r = $('#adjr').value.trim() || '家長調整';
@@ -1734,7 +1790,7 @@ function renderParent() {
   // 重新開始：任務、能量、規則回到預設，但紀錄不刪（產品承諾）
   $('#reset').onclick = () => { if (confirm(`確定讓 ${kidLabel(db)} 重新開始？能量、瓶子、任務和規則會回到預設，魔法日誌會保留。`)) {
     const old = db, fresh = newKid(old.settings.kidName, old.settings.grade);
-    fresh.id = old.id; fresh.settings.kidPin = old.settings.kidPin; fresh.logs = old.logs; fresh.appeals = old.appeals; fresh.ideas = old.ideas; fresh.state.badges = old.state.badges; fresh.state.look = old.state.look; fresh.state.trust = old.state.trust;
+    fresh.id = old.id; fresh.settings.kidPin = old.settings.kidPin; fresh.logs = old.logs; fresh.appeals = old.appeals; fresh.ideas = old.ideas; fresh.words = old.words; fresh.state.badges = old.state.badges; fresh.state.look = old.state.look; fresh.state.trust = old.state.trust;
     fam.kids[fam.kids.indexOf(old)] = fresh; db = fresh; log('note', { title: '家長按了「重新開始」（之前的紀錄都保留）', energy: 0 }); save(); parentUnlocked = false; tab = 'home'; render(); } };
   $('#snd').onclick = () => { set.sound = !set.sound; save(); if (set.sound) sfx('tap'); render(); };
   $('#lock').onclick = () => { parentUnlocked = false; tab = 'home'; render(); };
