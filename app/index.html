@@ -113,6 +113,7 @@ h2 { font-size: 1.25em; }
 .timer { font-size: min(26vw, 160px); font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: 2px; line-height: 1; }
 .circle { width: min(70vw, 360px); aspect-ratio: 1; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 6px dashed rgba(255,255,255,.35); animation: spin 30s linear infinite; position: relative; }
 .circle > * { animation: spin 30s linear infinite reverse; }
+.cin { display: flex; flex-direction: column; align-items: center; text-align: center; max-width: 90%; } /* 計時和狀態包在一起反轉，才不會繞著圓心跑到彼此上面 */
 .circle.paused { animation-play-state: paused; border-color: rgba(255,120,120,.6); }
 .circle.paused > * { animation-play-state: paused; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -244,7 +245,7 @@ function seed() {
       pin: '0000', theme: 'kid', kidName: '', energyPerBottle: 100, minutesPerBottle: 30,
       dailyCapWeekday: 60, dailyCapWeekend: 120, maxBottles: 4, curfew: '21:00', cooldownMin: 15,
       puzzleDailyCap: 20, ruleChangeDay: 0, onTimeBonus: 5, fast: false, contractSigned: null,
-      autoApproveHours: 24, sound: true
+      autoApproveHours: 24, sound: true, soundVariety: true
     },
     state: { energy: 0, bottles: 0, trust: 100, streakOnTime: 0, lastSessionEnd: 0, ticket: null, appealsWeek: '', badges: {}, look: { color: '', acc: '', title: '' } },
     tasks: [
@@ -743,20 +744,21 @@ async function startFocus(t) {
   const o = document.createElement('div'); o.className = 'overlay full';
   o.innerHTML = `
     <div style="font-size:1.4em;margin-bottom:10px">${t.icon} ${esc(t.title)}</div>
-    <div class="circle" id="fc"><div class="timer" id="ft">${fmt(total)}</div><div id="fs" style="margin-top:8px;opacity:.8">準備中…</div></div>
-    ${practice ? `<div class="meter"><i id="fm"></i><b id="fth" style="left:20%"></b></div><div style="opacity:.75;font-size:.85em">聲音超過白線，魔法陣才會轉動</div>` : ''}
+    <div class="circle" id="fc"><div class="cin"><div class="timer" id="ft">${fmt(total)}</div><div id="fs" style="margin-top:8px;opacity:.8">準備中…</div></div></div>
+    ${practice ? `<div class="meter"><i id="fm"></i><b id="fth" style="left:20%"></b></div><div style="opacity:.75;font-size:.85em">${S().soundVariety ? '聲音超過白線、而且有高低變化，魔法陣才會轉動' : '聲音超過白線，魔法陣才會轉動'}</div>` : ''}
     <div style="margin-top:22px;opacity:.7;font-size:.85em">💡 想鎖住 iPad？請家長開「引導使用模式」：連按三下側邊按鈕</div>
     <button class="btn ghost" style="margin-top:14px;color:#fff;border-color:rgba(255,255,255,.5)" id="fq">放棄（只拿部分能量）</button>`;
   $('#layer').appendChild(o);
   if (!isFullscreen()) goFullscreen(o);
-  focus = { t, total, done: 0, last: performance.now(), lastSound: 0, o, practice, stream: null, raf: 0, threshold: 0.03, left: false };
+  focus = { t, total, done: 0, last: performance.now(), lastSound: 0, o, practice, stream: null, raf: 0, threshold: 0.03, left: false,
+    vary: S().soundVariety !== false, hist: [], lastVaried: 0, steadyMs: 0 };
   if (practice) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } });
       focus.stream = stream;
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
       const src = ctx.createMediaStreamSource(stream), an = ctx.createAnalyser(); an.fftSize = 1024; src.connect(an);
-      focus.ctx = ctx; focus.an = an; focus.buf = new Float32Array(an.fftSize);
+      focus.ctx = ctx; focus.an = an; focus.buf = new Float32Array(an.fftSize); focus.fbuf = new Float32Array(an.frequencyBinCount);
       $('#fs').textContent = '安靜 2 秒，校準環境音…';
       const samples = []; const t0 = performance.now();
       await new Promise(r => { const f = () => { samples.push(rms()); if (performance.now() - t0 < 2000) requestAnimationFrame(f); else r(); }; f(); });
@@ -768,7 +770,7 @@ async function startFocus(t) {
       focus.practice = false;
     }
   }
-  focus.last = performance.now(); focus.lastSound = focus.last;
+  focus.last = performance.now(); focus.lastSound = focus.last; focus.lastVaried = focus.last;
   o.querySelector('#fq').onclick = () => endFocus(false);
   loop();
 }
@@ -777,16 +779,43 @@ function rms() {
   focus.an.getFloatTimeDomainData(focus.buf);
   let s = 0; for (const v of focus.buf) s += v * v; return Math.sqrt(s / focus.buf.length);
 }
+// 聲音變化度（PLAN 第 16 節）：電扇、吸塵器、一直同一個音這類「一成不變」的聲音不算演奏
+// 看最近 3 秒的音量起伏和音色（頻譜重心）變化，真的在演奏幾乎一定會有變化
+const VARY_N = 30;            // 最近 3 秒（每 0.1 秒一筆）
+const VARY_LEVEL = 0.1;       // 音量起伏超過 10% 算有變化
+const VARY_TONE = 0.06;       // 音色變化超過 6% 算有變化
+const steadyLimit = () => S().fast ? 5000 : 15000; // 一成不變超過 15 秒就暫停（測試模式 5 秒）
+const cv = a => { const m = a.reduce((x, y) => x + y, 0) / a.length; if (!(m > 0)) return 0; const v = a.reduce((x, y) => x + (y - m) * (y - m), 0) / a.length; return Math.sqrt(v) / m; };
+function centroid() {
+  focus.an.getFloatFrequencyData(focus.fbuf);
+  let w = 0, sum = 0; const b = focus.fbuf;
+  for (let i = 2; i < b.length; i++) { const m = isFinite(b[i]) ? Math.pow(10, b[i] / 20) : 0; w += m * i; sum += m; }
+  return sum > 0 ? w / sum : 0;
+}
+function isVaried(hist) {
+  if (hist.length < VARY_N) return true; // 資料還不夠，先相信孩子
+  return cv(hist.map(h => h.lv)) > VARY_LEVEL || cv(hist.map(h => h.c)) > VARY_TONE;
+}
 function loop() {
   if (!focus) return;
   const now = performance.now(), dt = now - focus.last; focus.last = now;
   let running = true;
   if (focus.practice) {
     const lv = rms(); $('#fm').style.width = Math.min(100, lv / 0.3 * 100) + '%';
-    if (lv > focus.threshold) focus.lastSound = now;
+    const loud = lv > focus.threshold;
+    if (loud) focus.lastSound = now;
     const silent = now - focus.lastSound;
     running = silent < 1500;
-    $('#fs').textContent = running ? '🎵 魔法陣運轉中' : silent > 10000 ? '🌙 魔法陣暫停了，繼續演奏吧！' : '…聽不到聲音';
+    let steady = false;
+    if (focus.vary) {
+      // 只看有聲音的時候；安靜下來就重新計算
+      if (loud) { focus.hist.push({ lv, c: centroid() }); if (focus.hist.length > VARY_N) focus.hist.shift(); }
+      else if (silent > 1500) focus.hist = [];
+      if (!running || isVaried(focus.hist)) focus.lastVaried = now;
+      steady = now - focus.lastVaried > steadyLimit();
+      if (steady) { running = false; focus.steadyMs += dt; }
+    }
+    $('#fs').textContent = steady ? '🎼 聲音都沒變，換個音符吧' : running ? '🎵 魔法陣運轉中' : silent > 10000 ? '🌙 魔法陣暫停了，繼續演奏吧！' : '…聽不到聲音';
   } else { $('#fs').textContent = '✨ 專注中，魔法陣運轉中'; }
   $('#fc').classList.toggle('paused', !running);
   if (running) focus.done += dt;
@@ -796,7 +825,8 @@ function loop() {
 }
 function endFocus(complete) {
   if (!focus) return;
-  const { t, total, done, o, stream, ctx, left } = focus;
+  const { t, total, done, o, stream, ctx, left, steadyMs } = focus;
+  const sn = Math.round(steadyMs / 1000), steadyNote = sn > 0 ? `（聽到一成不變的聲音，暫停 ${sn} 秒）` : ''; // 留給家長看的紀錄
   clearTimeout(focus.raf);
   stream && stream.getTracks().forEach(x => x.stop()); ctx && ctx.close();
   // 只退出專注模式自己開的全螢幕；整個 App 本來就是全螢幕時保持不動
@@ -805,11 +835,11 @@ function endFocus(complete) {
   o.remove(); focus = null;
   const full = taskReward(t);
   if (complete) {
-    const res = addEnergy(full, { taskId: t.id, title: t.title, source: 'auto', minutes: t.minutes });
+    const res = addEnergy(full, { taskId: t.id, title: t.title + steadyNote, source: 'auto', minutes: t.minutes });
     celebrate(res, `完成 ${t.title}`);
   } else {
     const part = Math.floor(full * (done / total) * 0.5);
-    if (part > 0) { addEnergy(part, { title: `${t.title}（中途結束 ${Math.round(done / total * 100)}%）`, source: 'partial' }); }
+    if (part > 0) { addEnergy(part, { title: `${t.title}（中途結束 ${Math.round(done / total * 100)}%）${steadyNote}`, source: 'partial' }); }
     toast(left ? '你離開了魔法陣，只拿到部分能量' : `中途結束，拿到 ${part} 星露`);
   }
   render();
@@ -1749,6 +1779,8 @@ function renderParent() {
     <div class="row"><button class="btn small ${set.theme === 'kid' ? '' : 'ghost'}" data-theme="kid">🦄 童話魔法（國小）</button><button class="btn small ${set.theme === 'teen' ? '' : 'ghost'}" data-theme="teen">🌌 星空煉金（國中）</button></div>
     <label class="f">音效（加能量、封瓶、提醒聲）</label><button class="btn small ${set.sound ? 'mint' : 'ghost'}" id="snd">${set.sound ? '🔊 音效開啟中，點擊關閉' : '🔇 音效已關閉，點擊開啟'}</button>
     <div class="muted" style="margin-top:4px">iPad 側邊靜音鍵打開時聽不到音效</div>
+    <label class="f">樂器練習：聲音要有變化才計時</label><button class="btn small ${set.soundVariety !== false ? 'mint' : 'ghost'}" id="svar">${set.soundVariety !== false ? '🎼 已開啟，點擊關閉' : '已關閉，點擊開啟'}</button>
+    <div class="muted" style="margin-top:4px">電扇、吸塵器或一直同一個音超過 15 秒，魔法陣會暫停；真的在練習時音量和音色都會有變化，不受影響</div>
     <label class="f">家長密碼（全家共用）</label><button class="btn small ghost" id="setpin">🔑 變更家長密碼</button>
     <label class="f">測試模式（1 分鐘縮短為 1 秒，方便試玩）</label><button class="btn small ${set.fast ? 'alt' : 'ghost'}" id="fast">${set.fast ? '已開啟，點擊關閉' : '開啟測試模式'}</button>
     <label class="f">手動加 / 扣能量（會留下紀錄）</label><div class="row"><input id="adj" type="number" placeholder="+10 或 -10"><input id="adjr" placeholder="原因"><button class="btn small" id="adjok">送出</button></div>
@@ -1792,6 +1824,7 @@ function renderParent() {
     const old = db, fresh = newKid(old.settings.kidName, old.settings.grade);
     fresh.id = old.id; fresh.settings.kidPin = old.settings.kidPin; fresh.logs = old.logs; fresh.appeals = old.appeals; fresh.ideas = old.ideas; fresh.words = old.words; fresh.state.badges = old.state.badges; fresh.state.look = old.state.look; fresh.state.trust = old.state.trust;
     fam.kids[fam.kids.indexOf(old)] = fresh; db = fresh; log('note', { title: '家長按了「重新開始」（之前的紀錄都保留）', energy: 0 }); save(); parentUnlocked = false; tab = 'home'; render(); } };
+  $('#svar').onclick = () => { set.soundVariety = set.soundVariety === false; log('note', { title: `家長${set.soundVariety ? '開啟' : '關閉'}了樂器練習「聲音變化度」`, energy: 0 }); save(); toast(set.soundVariety ? '已開啟聲音變化度 🎼' : '已關閉聲音變化度'); render(); };
   $('#snd').onclick = () => { set.sound = !set.sound; save(); if (set.sound) sfx('tap'); render(); };
   $('#lock').onclick = () => { parentUnlocked = false; tab = 'home'; render(); };
   const sg = $('#sign'); if (sg) sg.onclick = () => {
