@@ -247,7 +247,7 @@ function seed() {
       puzzleDailyCap: 20, ruleChangeDay: 0, onTimeBonus: 5, fast: false, contractSigned: null,
       autoApproveHours: 24, sound: true, soundVariety: true
     },
-    state: { energy: 0, bottles: 0, trust: 100, streakOnTime: 0, lastSessionEnd: 0, ticket: null, appealsWeek: '', badges: {}, look: { color: '', acc: '', title: '' } },
+    state: { energy: 0, bottles: 0, trust: 100, streakOnTime: 0, lastSessionEnd: 0, ticket: null, appealsWeek: '', badges: {}, look: { color: '', acc: '', title: '' }, goalNudgeDay: '' },
     tasks: [
       { id: uid(), title: '寫作業（專注）', icon: '📚', type: 'focus', verify: 'auto', energy: 25, minutes: 25, required: true },
       { id: uid(), title: '鋼琴練習', icon: '🎹', type: 'practice', verify: 'auto', energy: 30, minutes: 30, required: false, goalId: g2 },
@@ -597,6 +597,7 @@ function renderHome() {
   ${installHintHTML()}
   ${!set.contractSigned ? `<div class="card" style="border:2px dashed var(--accent2)"><b>📝 還沒簽「家庭契約」</b><div class="muted">請爸爸媽媽到「家長」頁面，和孩子一起確認規則並簽名。</div></div>` : ''}
   ${new Date().getDay() === set.ruleChangeDay ? `<div class="card row between"><div><b>🏠 今天是家庭會議日</b><div class="muted">一起看看這週的週報和徽章，聊聊下週的規則吧</div></div><button class="btn small" id="toWeek">📊 看週報</button></div>` : ''}
+  ${goalNudgeHTML()}
   ${tk ? `<div class="card row between" style="background:var(--mint);color:#06281f"><div><b>🎮 遊戲券使用中</b><div>剩下 <b id="tkLeft">${fmt(tk.end - Date.now())}</b></div></div><button class="btn small" id="tkOpen">打開計時</button></div>` : ''}
   <div class="grid2">
     <div class="card bottle-wrap" style="${lookVars()}">
@@ -630,6 +631,8 @@ function renderHome() {
   $('#idea').onclick = writeIdea;
   const isn = $('#ideaSeen'); if (isn) isn.onclick = () => { db.ideas.forEach(x => { if (x.status) x.seen = true; }); save(); render(); };
   if (tk) $('#tkOpen').onclick = openTicket;
+  const nc = $('#nudgeCal'); if (nc) nc.onclick = () => { tab = 'cal'; render(); };
+  const nh = $('#nudgeHide'); if (nh) nh.onclick = () => { ST().goalNudgeDay = dayKey(); save(); render(); };
   const tw = $('#toWeek'); if (tw) tw.onclick = () => { tab = 'log'; weekOff = 0; render(); };
 }
 function taskRow(t) {
@@ -910,14 +913,52 @@ function goalProgress(g) {
   const totalDays = Math.max(1, Math.round((new Date(g.due) - new Date(g.created)) / 864e5) + 1);
   return { val: okDays, target: totalDays, text: `達標 ${okDays} 天・今天 ${byDay[dayKey()] || 0}/${g.target} 分・連續 ${streak} 天 🔥` };
 }
-const daysLeft = due => Math.ceil((new Date(due + 'T23:59:59') - new Date()) / 864e5);
+// 用日曆天數算：今天截止＝0、明天＝1（v0.14.0 起，之前截止當天會顯示「倒數 1 天」）
+const daysLeft = due => Math.round((new Date(due + 'T00:00') - new Date(dayKey() + 'T00:00')) / 864e5);
+/* ========== ⏳ 遠征提醒（PLAN 第 7 節：越接近截止日，App 主動提醒） ========== */
+const NUDGE_DAYS = 7; // 截止前 7 天內才提醒
+// 回傳 null＝不用提醒；否則 { g, d, behind, msg }
+function goalNudge(g) {
+  const d = daysLeft(g.due);
+  if (d < 0 || d > NUDGE_DAYS) return null;
+  const linked = db.tasks.filter(t => t.goalId === g.id);
+  if (!linked.length) return null; // 沒連結任務就算不出進度，不提醒
+  const p = goalProgress(g), when = d === 0 ? '今天截止' : d === 1 ? '明天截止' : `還剩 ${d} 天`;
+  const names = linked.slice(0, 2).map(t => `${t.icon}${t.title}`).join('、');
+  if (g.kind === 'count') {
+    const left = g.target - p.val;
+    if (left <= 0) return null; // 已達成
+    const start = g.created || g.due;
+    const total = Math.max(1, Math.round((new Date(g.due) - new Date(start)) / 864e5) + 1);
+    const gone = Math.min(total, Math.max(1, Math.round((new Date(dayKey()) - new Date(start)) / 864e5) + 1));
+    const behind = p.val < Math.ceil(g.target * gone / total); // 照平均進度，今天應該到幾次
+    if (!behind && d > 3) return null;
+    const per = Math.ceil(left / (d + 1));
+    return { g, d, behind, msg: `${when}，還差 ${left} 次${d > 0 ? `（每天 ${per} 次就來得及）` : ''}・${names}` };
+  }
+  const today = db.logs.filter(l => l.kind === 'earn' && l.day === dayKey() && linked.some(t => t.id === l.taskId)).reduce((a, l) => a + (l.minutes || 0), 0);
+  if (today >= g.target) return null; // 今天已經達標
+  return { g, d, behind: true, msg: `${when}，今天累積 ${today} / ${g.target} 分・${names}` };
+}
+const goalNudges = () => db.goals.map(goalNudge).filter(Boolean).sort((a, b) => a.d - b.d);
+function goalNudgeHTML() {
+  if (ST().goalNudgeDay === dayKey()) return ''; // 今天按過「先不提醒」
+  const ns = goalNudges();
+  if (!ns.length) return '';
+  const teen = S().theme === 'teen';
+  return `<div class="card" style="border:2px dashed var(--gold)"><b>⏳ ${teen ? '遠征倒數' : '露米提醒你：遠征快到囉'}</b>
+    ${ns.map(n => `<div class="row between" style="margin-top:8px;gap:8px;flex-wrap:wrap"><div style="min-width:0;flex:1 1 200px"><b>${esc(n.g.title)}</b><div class="muted">${esc(n.msg)}</div></div><span class="pill ${n.d <= 1 ? 'red' : 'gold'}">${n.d === 0 ? '今天截止' : n.d === 1 ? '明天截止' : `倒數 ${n.d} 天`}</span></div>`).join('')}
+    <div class="muted" style="margin-top:6px">${teen ? '照進度走，一天一點就來得及。' : '一天做一點點，魔法就會累積起來 ✨'}</div>
+    <div class="row wrapflex" style="margin-top:10px"><button class="btn small" id="nudgeCal">📅 看行事曆</button><button class="btn small ghost" id="nudgeHide">今天先不提醒</button></div></div>`;
+}
 function renderCal() {
   const goals = db.goals.slice().sort((a, b) => a.due.localeCompare(b.due));
   const days = Array.from({ length: 14 }, (_, i) => addDays(i));
   $('#view').innerHTML = `
   <div class="card"><h2>🏁 目標任務（遠征）</h2>
     ${goals.map(g => { const p = goalProgress(g), d = daysLeft(g.due); return `<div style="margin-bottom:14px">
-      <div class="row between"><b>${esc(g.title)}</b><span class="pill ${d <= 3 ? 'red' : d <= 7 ? 'gold' : ''}">${d >= 0 ? `倒數 ${d} 天` : '已結束'}</span></div>
+      <div class="row between"><b>${esc(g.title)}</b><span class="pill ${d <= 3 ? 'red' : d <= 7 ? 'gold' : ''}">${d > 0 ? `倒數 ${d} 天` : d === 0 ? '今天截止' : '已結束'}</span></div>
+      ${(n => n && n.behind ? `<div class="muted">⏳ ${esc(n.msg)}</div>` : '')(goalNudge(g))}
       <div class="progress" style="margin:6px 0"><i style="width:${Math.min(100, p.val / p.target * 100)}%"></i></div>
       <div class="muted">${p.text}・截止 ${g.due}</div></div>`; }).join('') || '<div class="muted">還沒有目標任務</div>'}
   </div>
